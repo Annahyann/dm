@@ -1,0 +1,283 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>IMDb Top 1000 · Search actors &amp; movies</title>
+<link rel="stylesheet" href="style.css">
+<style>
+  .searchbox { position: relative; max-width: 640px; }
+  .searchbox input {
+    width: 100%; font: inherit; font-size: 16px; padding: 12px 14px 12px 40px; border-radius: 10px;
+    border: 0; background: var(--surface); color: var(--ink); box-shadow: 0 0 0 1px var(--border), var(--shadow);
+  }
+  .searchbox input:focus { outline: 2px solid var(--s1); outline-offset: 0; }
+  .searchbox .icon { position: absolute; left: 14px; top: 13px; color: var(--ink-2); pointer-events: none; }
+  .sugg {
+    position: absolute; z-index: 10; left: 0; right: 0; top: calc(100% + 6px); margin: 0; padding: 6px; list-style: none;
+    background: var(--surface); border-radius: 10px; box-shadow: 0 0 0 1px var(--border), 0 10px 30px rgba(0,0,0,.14);
+    max-height: 380px; overflow: auto;
+  }
+  .sugg[hidden] { display: none; }
+  .sugg li { display: flex; gap: 10px; align-items: center; padding: 7px 10px; border-radius: 7px; cursor: pointer; }
+  .sugg li[aria-selected="true"], .sugg li:hover { background: var(--page); }
+  .sugg .meta { margin-left: auto; color: var(--ink-2); font-size: 12px; white-space: nowrap; }
+  .badge { font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: 999px; background: var(--page); color: var(--ink-2); box-shadow: 0 0 0 1px var(--border); white-space: nowrap; }
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+  .chips a { padding: 5px 11px; border-radius: 999px; background: var(--surface); box-shadow: 0 0 0 1px var(--border); color: var(--ink); font-size: 13px; }
+  .chips a:hover { text-decoration: none; box-shadow: 0 0 0 1px var(--s1); }
+  .hero { display: flex; gap: 18px; align-items: flex-start; }
+  .hero img { width: 67px; height: 98px; border-radius: 6px; object-fit: cover; box-shadow: 0 0 0 1px var(--border); background: var(--page); flex: none; }
+  .hero h2 { font-size: 24px; letter-spacing: -.02em; margin: 0 0 4px; }
+  .hero .facts { color: var(--ink-2); }
+  .hero p { margin: 8px 0 0; max-width: 760px; }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 12px; margin: 16px 0; }
+  .tiles .value { font-size: 24px; }
+  .people a { display: inline-block; margin: 2px 10px 2px 0; }
+  table.sortable th { cursor: pointer; user-select: none; }
+  table.sortable th[aria-sort]::after { content: ' ↓'; }
+  table.sortable th[aria-sort="ascending"]::after { content: ' ↑'; }
+  .tablewrap { max-height: 520px; overflow: auto; }
+  .empty { color: var(--ink-2); padding: 24px 0; }
+  .results li { padding: 8px 0; border-bottom: 1px solid var(--grid); list-style: none; }
+  .results { padding: 0; margin: 0; }
+</style>
+</head>
+<body>
+<header class="top">
+  <div class="brand">🎬 IMDb Top 1000</div>
+  <nav class="nav">
+    <a href="index.html">Dashboard</a>
+    <a href="search.html" aria-current="page">Search actors &amp; movies</a>
+  </nav>
+</header>
+
+<main>
+  <h1>Search actors, directors &amp; movies</h1>
+  <p class="sub">Type a name or a title to see stats for it, based on the IMDb Top 1000 list.</p>
+
+  <div class="searchbox">
+    <span class="icon">⌕</span>
+    <input id="q" type="search" autocomplete="off" placeholder="e.g. Tom Hanks, Christopher Nolan, Inception…"
+      role="combobox" aria-expanded="false" aria-controls="sugg" aria-autocomplete="list">
+    <ul id="sugg" class="sugg" role="listbox" hidden></ul>
+  </div>
+  <div class="chips" id="chips"></div>
+
+  <div id="out" style="margin-top:20px"></div>
+</main>
+<footer>Data: <i>IMDb Top 1000</i> dataset. Actor stats count the top 4 billed stars of each film only. Gross is US box office, not adjusted for inflation.</footer>
+
+<script src="charts.js"></script>
+<script>
+(async function () {
+  const { fmt, esc } = Viz;
+  const M = await (await fetch('movies.json')).json();
+  M.forEach((m, i) => m.id = i);
+  const mean = a => a.length ? a.reduce((s, x) => s + x, 0) / a.length : null;
+  const median = a => { const s = [...a].sort((x, y) => x - y), h = s.length >> 1; return s.length % 2 ? s[h] : (s[h - 1] + s[h]) / 2; };
+  const norm = s => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+  const ord = n => n + (['th', 'st', 'nd', 'rd'][(n % 100 - 20) % 10] || ['th', 'st', 'nd', 'rd'][n % 100] || 'th');
+
+  // ---------- index ----------
+  const people = new Map(); // name -> {acted:[], directed:[]}
+  const P = n => people.get(n) || (people.set(n, { name: n, acted: [], directed: [] }), people.get(n));
+  M.forEach(m => { P(m.d).directed.push(m); m.s.forEach(a => P(a).acted.push(m)); });
+  const entries = [
+    ...[...people.values()].map(p => ({ kind: 'person', key: p.name, label: p.name, n: p.acted.length + p.directed.length,
+      tag: p.directed.length && p.acted.length ? 'Actor & director' : p.directed.length ? 'Director' : 'Actor',
+      meta: `${p.acted.length + p.directed.length} film${p.acted.length + p.directed.length > 1 ? 's' : ''}` })),
+    ...M.map(m => ({ kind: 'movie', key: m.id, label: m.t, n: 0.5 + m.v / 3e6, tag: 'Movie', meta: `${m.y} · ★ ${m.r}` })),
+  ];
+  entries.forEach(e => e.norm = norm(e.label));
+
+  // rank tables
+  const rankOf = (arr, val) => 1 + arr.filter(x => x > val).length;
+  const allR = M.map(m => m.r), allV = M.map(m => m.v), allG = M.filter(m => m.gr).map(m => m.gr), allMeta = M.filter(m => m.m != null).map(m => m.m);
+  const actorCounts = [...people.values()].filter(p => p.acted.length).map(p => p.acted.length);
+  const dirCounts = [...people.values()].filter(p => p.directed.length).map(p => p.directed.length);
+  const listAvg = mean(allR);
+
+  // ---------- search UI ----------
+  const q = document.getElementById('q'), sugg = document.getElementById('sugg'), out = document.getElementById('out');
+  let items = [], sel = -1;
+  function search(text) {
+    const t = norm(text.trim()); if (!t) return [];
+    const words = t.split(/\s+/);
+    return entries.map(e => {
+      let s = 0;
+      if (e.norm === t) s = 100; else if (e.norm.startsWith(t)) s = 60;
+      else if (e.norm.split(/[\s\-:]+/).some(w => w.startsWith(t))) s = 40;
+      else if (words.every(w => e.norm.includes(w))) s = 20; else return null;
+      return { e, s: s + Math.min(e.n, 20) };
+    }).filter(Boolean).sort((a, b) => b.s - a.s).slice(0, 12).map(x => x.e);
+  }
+  function renderSugg() {
+    items = search(q.value); sel = items.length ? 0 : -1;
+    sugg.innerHTML = items.map((e, i) => `<li role="option" id="o${i}" aria-selected="${i === sel}" data-i="${i}">
+      <span class="badge">${e.tag}</span><span>${esc(e.label)}</span><span class="meta">${e.meta}</span></li>`).join('')
+      || (q.value.trim() ? '<li aria-disabled="true"><span class="meta" style="margin:0">No actor, director or movie matches that.</span></li>' : '');
+    sugg.hidden = !q.value.trim(); q.setAttribute('aria-expanded', !sugg.hidden);
+  }
+  function highlight() { [...sugg.children].forEach((li, i) => li.setAttribute('aria-selected', i === sel)); const li = sugg.children[sel]; if (li) li.scrollIntoView({ block: 'nearest' }); }
+  function choose(e) { sugg.hidden = true; q.setAttribute('aria-expanded', false); location.hash = e.kind === 'person' ? 'p=' + encodeURIComponent(e.key) : 'm=' + e.key; }
+  q.addEventListener('input', renderSugg);
+  q.addEventListener('focus', () => q.value.trim() && renderSugg());
+  q.addEventListener('keydown', ev => {
+    if (ev.key === 'ArrowDown') { sel = Math.min(sel + 1, items.length - 1); highlight(); ev.preventDefault(); }
+    else if (ev.key === 'ArrowUp') { sel = Math.max(sel - 1, 0); highlight(); ev.preventDefault(); }
+    else if (ev.key === 'Enter') { if (items[sel]) choose(items[sel]); else if (q.value.trim()) location.hash = 'q=' + encodeURIComponent(q.value.trim()); }
+    else if (ev.key === 'Escape') { sugg.hidden = true; }
+  });
+  sugg.addEventListener('mousedown', ev => { const li = ev.target.closest('li[data-i]'); if (li) { ev.preventDefault(); choose(items[+li.dataset.i]); } });
+  document.addEventListener('click', ev => { if (!ev.target.closest('.searchbox')) sugg.hidden = true; });
+
+  const pLink = n => `<a href="#p=${encodeURIComponent(n)}">${esc(n)}</a>`;
+  const mLink = m => `<a href="#m=${m.id}">${esc(m.t)}</a>`;
+  document.getElementById('chips').innerHTML = ['Leonardo DiCaprio', 'Christopher Nolan', 'Hayao Miyazaki', 'Robert De Niro', 'Scarlett Johansson', 'Clint Eastwood']
+    .map(n => `<a href="#p=${encodeURIComponent(n)}">${n}</a>`).join('') + [M[0], M.find(m => m.t === 'Inception'), M.find(m => m.t === 'Interstellar')].filter(Boolean).map(m => `<a href="#m=${m.id}">${esc(m.t)}</a>`).join('');
+
+  // ---------- shared pieces ----------
+  const tile = (label, value, foot = '') => `<div class="card kpi"><div class="label">${label}</div><div class="value">${value}</div><div class="foot">${foot}</div></div>`;
+  const movieTip = m => `<b>${esc(m.t)} (${m.y})</b><span class="muted">${esc(m.d)} · ★ ${m.r} · ${m.g.join(', ')}</span>`;
+  function filmTable(films, showRole) {
+    const cols = [['Film', m => m.t, 0], ['Year', m => m.y, 1], ['Rating', m => m.r, 1], ['Metascore', m => m.m ?? -1, 1], ['Votes', m => m.v, 1], ['US gross', m => m.gr ?? -1, 1]];
+    if (showRole) cols.splice(1, 0, ['Role', m => m._role, 0]);
+    const id = 't' + Math.random().toString(36).slice(2);
+    setTimeout(() => {
+      const tbl = document.getElementById(id); let sortI = cols.findIndex(c => c[0] === 'Year'), dir = -1;
+      const draw = () => {
+        const rows = [...films].sort((a, b) => { const x = cols[sortI][1](a), y = cols[sortI][1](b); return (x > y ? 1 : x < y ? -1 : 0) * dir; });
+        tbl.tHead.innerHTML = '<tr>' + cols.map((c, i) => `<th class="${c[2] ? 'num' : ''}" ${i === sortI ? `aria-sort="${dir > 0 ? 'ascending' : 'descending'}"` : ''} data-i="${i}">${c[0]}</th>`).join('') + '</tr>';
+        tbl.tBodies[0].innerHTML = rows.map(m => `<tr><td>${mLink(m)}</td>${showRole ? `<td>${m._role}</td>` : ''}<td class="num">${m.y}</td><td class="num">${m.r.toFixed(1)}</td><td class="num">${m.m ?? '—'}</td><td class="num">${fmt.int(m.v)}</td><td class="num">${fmt.money(m.gr)}</td></tr>`).join('');
+      };
+      tbl.tHead.addEventListener('click', ev => { const th = ev.target.closest('th'); if (!th) return; const i = +th.dataset.i; dir = i === sortI ? -dir : (cols[i][2] ? -1 : 1); sortI = i; draw(); });
+      draw();
+    });
+    return `<div class="tablewrap"><table class="sortable" id="${id}"><thead></thead><tbody></tbody></table></div>`;
+  }
+  function yearScatter(host, highlight, label) {
+    const ids = new Set(highlight.map(m => m.id));
+    Viz.scatter(host, M.map(m => ({ x: m.y, y: m.r, hl: ids.has(m.id), tip: ids.has(m.id) ? movieTip(m) : null })), {
+      xDomain: [1918, 2022], yDomain: [7.5, 9.4], xTicks: [1920, 1940, 1960, 1980, 2000, 2020], yTicks: [7.5, 8, 8.5, 9],
+      yfmt: v => v.toFixed(1), xLabel: 'Release year', yLabel: 'IMDb rating', r: 3, height: 260
+    });
+  }
+
+  // ---------- person view ----------
+  function renderPerson(name) {
+    const p = people.get(name); if (!p) return renderNotFound(name);
+    const films = [...new Map([...p.directed.map(m => [m.id, { ...m, _role: 'Director' }]), ...p.acted.map(m => [m.id, { ...m, _role: p.directed.includes(m) ? 'Director & star' : 'Star' }])]).values()];
+    const both = p.acted.length && p.directed.length;
+    const roles = [p.acted.length ? `Actor in ${p.acted.length} film${p.acted.length > 1 ? 's' : ''}` : '', p.directed.length ? `Director of ${p.directed.length} film${p.directed.length > 1 ? 's' : ''}` : ''].filter(Boolean).join(' · ');
+    const avg = mean(films.map(m => m.r)), best = [...films].sort((a, b) => b.r - a.r || b.v - a.v)[0];
+    const grossFilms = films.filter(m => m.gr), gross = grossFilms.reduce((s, m) => s + m.gr, 0);
+    const metas = films.filter(m => m.m != null).map(m => m.m);
+    const years = films.map(m => m.y);
+    const rank = p.acted.length >= p.directed.length
+      ? `${ord(rankOf(actorCounts, p.acted.length))} most-featured of ${fmt.int(actorCounts.length)} actors`
+      : `${ord(rankOf(dirCounts, p.directed.length))} most-featured of ${fmt.int(dirCounts.length)} directors`;
+    const diff = avg - listAvg;
+
+    // collaborators
+    const collab = new Map();
+    const add = (n, m) => { if (n === name) return; collab.set(n, (collab.get(n) || []).concat(m)); };
+    p.acted.forEach(m => { m.s.forEach(a => add(a, m)); add(m.d, m); });
+    p.directed.forEach(m => m.s.forEach(a => add(a, m)));
+    const topCollab = [...collab].filter(([, fs]) => fs.length > 1 || collab.size < 8).sort((a, b) => b[1].length - a[1].length).slice(0, 8);
+    const genreCount = new Map(); films.forEach(m => m.g.forEach(g => genreCount.set(g, (genreCount.get(g) || 0) + 1)));
+
+    out.innerHTML = `
+      <section class="card"><div class="hero"><div>
+        <span class="badge">${both ? 'Actor & director' : p.directed.length ? 'Director' : 'Actor'}</span>
+        <h2 style="margin-top:8px">${esc(name)}</h2>
+        <div class="facts">${roles} · ${rank}</div></div></div></section>
+      <div class="tiles">
+        ${tile('Films in Top 1000', films.length, `${Math.min(...years)}–${Math.max(...years)}`)}
+        ${tile('Average IMDb rating', avg.toFixed(2), `${diff >= 0 ? '+' : ''}${diff.toFixed(2)} vs list average ${listAvg.toFixed(2)}`)}
+        ${tile('Best-rated film', best.r.toFixed(1), `${esc(best.t)} (${best.y})`)}
+        ${tile('Total US box office', grossFilms.length ? fmt.money(gross) : '—', grossFilms.length ? `from ${grossFilms.length} of ${films.length} films` : 'not reported')}
+        ${tile('Average Metascore', metas.length ? Math.round(mean(metas)) : '—', metas.length ? `critics, ${metas.length} films` : 'no critic scores')}
+        ${tile('Total user votes', fmt.compact(films.reduce((s, m) => s + m.v, 0)), `most voted: ${esc([...films].sort((a, b) => b.v - a.v)[0].t)}`)}
+      </div>
+      <div class="grid">
+        <section class="card span-8"><h2>Their films across the list</h2><p class="note">Every Top 1000 film by year and rating; ${esc(name)}'s films are highlighted. Hover for details.</p><div class="chart" id="c-sc"></div></section>
+        <section class="card span-4"><h2>Genres</h2><p class="note">Films tagged with each genre</p><div class="chart" id="c-g"></div></section>
+        <section class="card span-8"><h2>Filmography in the Top 1000</h2><p class="note">Click a column to sort</p>${filmTable(films, both)}</section>
+        <section class="card span-4"><h2>Frequent collaborators</h2><p class="note">Co-stars and directors who share the most films</p><div class="chart" id="c-co"></div></section>
+      </div>`;
+    yearScatter(document.getElementById('c-sc'), films);
+    Viz.hbar(document.getElementById('c-g'), [...genreCount].sort((a, b) => b[1] - a[1]).slice(0, 8).map(([g, n]) => ({ label: g, value: n })), { labelW: 90 });
+    const co = document.getElementById('c-co');
+    if (topCollab.length) Viz.hbar(co, topCollab.map(([n, fs]) => ({ label: n, value: fs.length, href: '#p=' + encodeURIComponent(n),
+      tip: `<b>${esc(n)}</b><span class="muted">${fs.map(m => esc(m.t)).join(', ')}</span>` })), { labelW: 130 });
+    else co.innerHTML = '<p class="empty">No collaborators appear more than once.</p>';
+    document.title = `${name} · IMDb Top 1000`;
+  }
+
+  // ---------- movie view ----------
+  function renderMovie(id) {
+    const m = M[id]; if (!m) return renderNotFound('#' + id);
+    const rR = rankOf(allR, m.r), rV = rankOf(allV, m.v);
+    const genreAvg = mean(M.filter(x => x.g.includes(m.g[0])).map(x => x.r));
+    const byDir = M.filter(x => x.d === m.d && x.id !== m.id).sort((a, b) => b.r - a.r);
+    const similar = M.filter(x => x.id !== m.id).map(x => ({ x, s: x.g.filter(g => m.g.includes(g)).length * 2 - Math.abs(x.r - m.r) * 3 - Math.abs(x.y - m.y) / 15 }))
+      .sort((a, b) => b.s - a.s).slice(0, 6).map(o => o.x);
+    const medRt = median(M.map(x => x.rt));
+    out.innerHTML = `
+      <section class="card"><div class="hero">
+        <img src="${esc(m.p)}" alt="" loading="lazy" onerror="this.remove()">
+        <div><span class="badge">Movie</span>
+          <h2 style="margin-top:8px">${esc(m.t)} <span style="color:var(--ink-2);font-weight:400">(${m.y})</span></h2>
+          <div class="facts">${[m.c && 'Rated ' + esc(m.c), m.rt + ' min', m.g.join(', ')].filter(Boolean).join(' · ')}</div>
+          <p>${esc(m.o)}</p>
+          <p class="people"><b>Director:</b> ${pLink(m.d)} &nbsp; <b>Stars:</b> ${m.s.map(pLink).join(' ')}</p>
+        </div></div></section>
+      <div class="tiles">
+        ${tile('IMDb rating', m.r.toFixed(1), `ranked ${ord(rR)} of 1,000 (ties share a rank)`)}
+        ${tile('Metascore', m.m ?? '—', m.m != null ? `${ord(rankOf(allMeta, m.m))} of ${allMeta.length} with a score` : 'no critic score')}
+        ${tile('User votes', fmt.compact(m.v), `${ord(rV)} most-voted film`)}
+        ${tile('US box office', fmt.money(m.gr), m.gr ? `${ord(rankOf(allG, m.gr))} of ${allG.length} that report it` : 'not reported')}
+        ${tile('Runtime', m.rt + ' min', `${m.rt >= medRt ? '+' : ''}${m.rt - medRt} min vs list median`)}
+        ${tile(`vs ${esc(m.g[0])} average`, (m.r - genreAvg >= 0 ? '+' : '') + (m.r - genreAvg).toFixed(2), `${esc(m.g[0])} films average ${genreAvg.toFixed(2)}`)}
+      </div>
+      <div class="grid">
+        <section class="card span-7"><h2>Where it sits on the list</h2><p class="note">Every Top 1000 film by year and rating; this film is highlighted.</p><div class="chart" id="c-sc"></div></section>
+        <section class="card span-5"><h2>Similar films</h2><p class="note">Share genres, a similar rating and era</p>
+          <table><tbody>${similar.map(x => `<tr><td>${mLink(x)}</td><td class="num">${x.y}</td><td class="num">★ ${x.r.toFixed(1)}</td></tr>`).join('')}</tbody></table>
+          <h2 style="margin-top:16px">More from ${esc(m.d)}</h2>
+          ${byDir.length ? `<table><tbody>${byDir.slice(0, 6).map(x => `<tr><td>${mLink(x)}</td><td class="num">${x.y}</td><td class="num">★ ${x.r.toFixed(1)}</td></tr>`).join('')}</tbody></table>${byDir.length > 6 ? `<p class="note" style="margin-top:6px">${pLink(m.d)}: ${byDir.length + 1} films in total</p>` : ''}` : '<p class="note">This is their only film in the Top 1000.</p>'}
+        </section>
+      </div>`;
+    yearScatter(document.getElementById('c-sc'), [m]);
+    document.title = `${m.t} · IMDb Top 1000`;
+  }
+
+  function renderResults(text) {
+    const res = search(text);
+    if (res.length === 1 || (res[0] && res[0].norm === norm(text.trim()))) { location.replace('#' + (res[0].kind === 'person' ? 'p=' + encodeURIComponent(res[0].key) : 'm=' + res[0].key)); return; }
+    out.innerHTML = res.length ? `<section class="card"><h2>Results for “${esc(text)}”</h2><ul class="results">${res.map(e =>
+      `<li><span class="badge">${e.tag}</span> ${e.kind === 'person' ? pLink(e.key) : `<a href="#m=${e.key}">${esc(e.label)}</a>`} <span class="note">${e.meta}</span></li>`).join('')}</ul></section>` : renderNotFound(text, true);
+  }
+  function renderNotFound(text, ret) {
+    const h = `<p class="empty">Nothing in the Top 1000 matches “${esc(text)}”. Try a different spelling or a partial name.</p>`;
+    if (ret) return h; out.innerHTML = h;
+  }
+
+  function route() {
+    const h = location.hash.slice(1), [k, ...rest] = h.split('='), v = decodeURIComponent(rest.join('='));
+    hideTipSafe();
+    if (k === 'p') { q.value = v; renderPerson(v); }
+    else if (k === 'm') { q.value = M[+v] ? M[+v].t : ''; renderMovie(+v); }
+    else if (k === 'q' && v) { q.value = v; renderResults(v); }
+    else { out.innerHTML = '<p class="empty">Start typing above, or pick one of the suggestions.</p>'; document.title = 'IMDb Top 1000 · Search actors & movies'; }
+    sugg.hidden = true;
+    if (h) window.scrollTo({ top: 0 });
+  }
+  function hideTipSafe() { Viz.hideTip(); }
+  addEventListener('hashchange', route);
+  route();
+})();
+</script>
+</body>
+</html>

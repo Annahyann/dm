@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>IMDb Top 1000 · Dashboard</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">🎬 IMDb Top 1000</div>
+  <nav class="nav">
+    <a href="index.html" aria-current="page">Dashboard</a>
+    <a href="search.html">Search actors &amp; movies</a>
+  </nav>
+</header>
+
+<main>
+  <h1>The IMDb Top 1000 at a glance</h1>
+  <p class="sub">The 1,000 highest-rated films on IMDb: what they are, when they were made, who made them and what they earned.</p>
+
+  <section class="kpis" id="kpis"></section>
+
+  <section class="card span-12" style="margin-top:16px">
+    <h2>Key insights</h2>
+    <p class="note">What stands out in the data</p>
+    <ul class="insights" id="insights"></ul>
+  </section>
+
+  <div class="grid" style="margin-top:16px">
+    <section class="card span-7">
+      <h2>Films per decade</h2>
+      <p class="note">Number of Top 1000 films released in each decade. Hover for the average rating.</p>
+      <div class="chart" id="c-decade"></div>
+    </section>
+    <section class="card span-5">
+      <h2>Rating distribution</h2>
+      <p class="note">Number of films at each IMDb rating</p>
+      <div class="chart" id="c-rating"></div>
+    </section>
+
+    <section class="card span-6">
+      <h2>Top genres</h2>
+      <p class="note">Films tagged with each genre (a film can have up to 3 genres)</p>
+      <div class="chart" id="c-genre"></div>
+    </section>
+    <section class="card span-6">
+      <h2>Highest-grossing films</h2>
+      <p class="note">US box office, for the 831 films that report it</p>
+      <div class="chart" id="c-gross"></div>
+    </section>
+
+    <section class="card span-4">
+      <h2>Most-featured directors</h2>
+      <p class="note">Films in the Top 1000. Click a name for details.</p>
+      <div class="chart" id="c-dir"></div>
+    </section>
+    <section class="card span-4">
+      <h2>Most-featured actors</h2>
+      <p class="note">Films as one of the top 4 billed stars</p>
+      <div class="chart" id="c-act"></div>
+    </section>
+    <section class="card span-4">
+      <h2>Highest-rated films</h2>
+      <p class="note">IMDb rating out of 10</p>
+      <div class="chart" id="c-top"></div>
+    </section>
+
+    <section class="card span-7">
+      <h2>Critics vs. audiences</h2>
+      <p class="note" id="scatter-note">Metascore (critics) vs. IMDb rating (audience), for each film with both</p>
+      <div class="chart" id="c-scatter"></div>
+    </section>
+    <section class="card span-5">
+      <h2>Most-voted films</h2>
+      <p class="note">Number of IMDb user ratings</p>
+      <div class="chart" id="c-votes"></div>
+    </section>
+  </div>
+</main>
+<footer>Data: <i>IMDb Top 1000</i> dataset (CSV). Gross is US box office, not adjusted for inflation.</footer>
+
+<script src="charts.js"></script>
+<script>
+(async function () {
+  const { fmt, esc } = Viz;
+  const M = await (await fetch('movies.json')).json();
+  const mean = a => a.reduce((s, x) => s + x, 0) / a.length;
+  const median = a => { const s = [...a].sort((x, y) => x - y), h = s.length >> 1; return s.length % 2 ? s[h] : (s[h - 1] + s[h]) / 2; };
+  const count = arr => { const m = new Map(); arr.forEach(k => m.set(k, (m.get(k) || 0) + 1)); return [...m].sort((a, b) => b[1] - a[1]); };
+  const link = q => 'search.html#q=' + encodeURIComponent(q);
+  const movieTip = m => `<b>${esc(m.t)} (${m.y})</b><span class="muted">${esc(m.d)} · ★ ${m.r} · ${m.g.join(', ')}</span>`;
+
+  // ---------- KPIs ----------
+  const grossed = M.filter(m => m.gr), totalGross = grossed.reduce((s, m) => s + m.gr, 0);
+  const years = M.map(m => m.y);
+  const kpis = [
+    ['Films', fmt.int(M.length), `${Math.min(...years)}–${Math.max(...years)}`],
+    ['Average IMDb rating', mean(M.map(m => m.r)).toFixed(2), `range ${Math.min(...M.map(m => m.r))}–${Math.max(...M.map(m => m.r))}`],
+    ['Median runtime', median(M.map(m => m.rt)) + ' min', `longest ${Math.max(...M.map(m => m.rt))} min`],
+    ['Total US box office', fmt.money(totalGross), `across ${grossed.length} films that report it`],
+    ['Total user votes', fmt.compact(M.reduce((s, m) => s + m.v, 0)), `median ${fmt.compact(median(M.map(m => m.v)))} per film`],
+  ];
+  document.getElementById('kpis').innerHTML = kpis.map(([l, v, f]) =>
+    `<div class="card kpi"><div class="label">${l}</div><div class="value">${v}</div><div class="foot">${f}</div></div>`).join('');
+
+  // ---------- aggregates ----------
+  const decades = count(M.map(m => Math.floor(m.y / 10) * 10)).sort((a, b) => a[0] - b[0]);
+  const genres = count(M.flatMap(m => m.g));
+  const directors = count(M.map(m => m.d));
+  const actors = count(M.flatMap(m => m.s));
+  const byGross = [...grossed].sort((a, b) => b.gr - a.gr);
+  const since2000 = M.filter(m => m.y >= 2000).length;
+  const drama = genres.find(g => g[0] === 'Drama')[1];
+  const top100share = byGross.slice(0, 100).reduce((s, m) => s + m.gr, 0) / totalGross;
+  const withMeta = M.filter(m => m.m != null);
+  const fitMeta = Viz.linfit(withMeta.map(m => ({ x: m.m, y: m.r })));
+  const fitRuntime = Viz.linfit(M.map(m => ({ x: m.rt, y: m.r })));
+  const fitVotes = Viz.linfit(M.map(m => ({ x: Math.log(m.v), y: m.r })));
+  const above85 = M.filter(m => m.r >= 8.5).length;
+  const avgBy = f => mean(M.filter(f).map(m => m.r));
+  const preWar = avgBy(m => m.y < 1960), modern = avgBy(m => m.y >= 2000);
+  const topDir = directors[0], topAct = actors[0];
+
+  const insights = [
+    [`Drama dominates`, `${Math.round(drama / 10)}% of the list (${drama} films) is tagged Drama, more than three times the next genre, Comedy (${genres[1][1]}).`],
+    [`The list skews modern`, `${Math.round(since2000 / 10)}% of the films came out in 2000 or later. The 2000s and 2010s alone contribute ${decades.filter(d => d[0] >= 2000 && d[0] < 2020).reduce((s, d) => s + d[1], 0)} films.`],
+    [`Ratings are tightly bunched`, `Every film scores between 7.6 and 9.3, and half sit at 7.9 or below. Only ${above85} films (${(above85 / 10).toFixed(1)}%) reach 8.5+.`],
+    [`Older films that made it rate a bit higher`, `Pre-1960 films average ${preWar.toFixed(2)} vs ${modern.toFixed(2)} for 2000+. Only the very best old films are still watched and rated (survivorship).`],
+    [`Box office is concentrated`, `The top 100 earners take ${Math.round(top100share * 100)}% of all reported US gross. ${esc(byGross[0].t)} leads at ${fmt.money(byGross[0].gr)}.`],
+    [`Critics and audiences only loosely agree`, `Metascore and IMDb rating correlate weakly (r = ${fitMeta.r.toFixed(2)}). Popularity (votes, r = ${fitVotes.r.toFixed(2)}) and longer runtime (r = ${fitRuntime.r.toFixed(2)}) track rating about as closely.`],
+    [`Repeat names`, `${esc(topDir[0])} directed ${topDir[1]} Top 1000 films; ${esc(topAct[0])} stars in ${topAct[1]}, more than any other actor.`],
+  ].slice(0, 6);
+  document.getElementById('insights').innerHTML = insights.map(([h, t]) => `<li><b>${h}</b><span>${t}</span></li>`).join('');
+
+  // ---------- charts ----------
+  Viz.vbar(document.getElementById('c-decade'), decades.map(([d, n]) => ({
+    label: d + 's', value: n,
+    tip: `<b>${d}s</b>${n} films<br><span class="muted">avg rating ${avgBy(m => Math.floor(m.y / 10) * 10 === d).toFixed(2)}</span>`
+  })));
+
+  const ratings = []; for (let r = 76; r <= 93; r++) ratings.push(r / 10);
+  Viz.vbar(document.getElementById('c-rating'), ratings.map(r => {
+    const n = M.filter(m => m.r === r).length;
+    return { label: r.toFixed(1), value: n, tip: `<b>Rated ${r.toFixed(1)}</b>${n} film${n === 1 ? '' : 's'}${n && n <= 3 ? '<br><span class="muted">' + M.filter(m => m.r === r).map(m => esc(m.t)).join(', ') + '</span>' : ''}` };
+  }));
+
+  Viz.hbar(document.getElementById('c-genre'), genres.slice(0, 12).map(([g, n]) => ({
+    label: g, value: n, tip: `<b>${g}</b>${n} films (${(n / 10).toFixed(1)}%)<br><span class="muted">avg rating ${avgBy(m => m.g.includes(g)).toFixed(2)}</span>`
+  })), { labelW: 90 });
+
+  Viz.hbar(document.getElementById('c-gross'), byGross.slice(0, 12).map(m => ({
+    label: m.t, value: m.gr, href: link(m.t), valueText: fmt.money(m.gr), tip: movieTip(m) + `<br>US gross ${fmt.money(m.gr)}`
+  })), { labelW: 210 });
+
+  const personBars = (list, kind) => list.slice(0, 10).map(([name, n]) => {
+    const films = M.filter(m => kind === 'd' ? m.d === name : m.s.includes(name));
+    return { label: name, value: n, href: link(name),
+      tip: `<b>${esc(name)}</b>${n} films · avg ★ ${mean(films.map(m => m.r)).toFixed(2)}<br><span class="muted">Best: ${esc(films.sort((a, b) => b.r - a.r)[0].t)}</span>` };
+  });
+  Viz.hbar(document.getElementById('c-dir'), personBars(directors, 'd'), { labelW: 130 });
+  Viz.hbar(document.getElementById('c-act'), personBars(actors, 's'), { labelW: 130 });
+
+  document.getElementById('c-top').innerHTML = '<table><thead><tr><th>#</th><th>Film</th><th class="num">Year</th><th class="num">Rating</th></tr></thead><tbody>' +
+    [...M].sort((a, b) => b.r - a.r || b.v - a.v).slice(0, 10).map((m, i) =>
+      `<tr><td>${i + 1}</td><td><a href="${link(m.t)}">${esc(m.t)}</a></td><td class="num">${m.y}</td><td class="num">${m.r.toFixed(1)}</td></tr>`).join('') + '</tbody></table>';
+
+  Viz.scatter(document.getElementById('c-scatter'), withMeta.map(m => ({ x: m.m, y: m.r, tip: movieTip(m) + `<br>Metascore ${m.m}` })), {
+    xDomain: [25, 100], yDomain: [7.5, 9.4], xTicks: [30, 40, 50, 60, 70, 80, 90, 100], yTicks: [7.5, 8, 8.5, 9],
+    yfmt: v => v.toFixed(1), xLabel: 'Metascore (critics, 0–100)', yLabel: 'IMDb rating', trend: fitMeta, r: 3.5, height: 280
+  });
+  document.getElementById('scatter-note').textContent += ` (n = ${withMeta.length}, r = ${fitMeta.r.toFixed(2)}). The dashed line is the trend.`;
+
+  Viz.hbar(document.getElementById('c-votes'), [...M].sort((a, b) => b.v - a.v).slice(0, 10).map(m => ({
+    label: m.t, value: m.v, valueText: fmt.compact(m.v), href: link(m.t), tip: movieTip(m) + `<br>${fmt.int(m.v)} votes`
+  })), { labelW: 170 });
+})();
+</script>
+</body>
+</html>
